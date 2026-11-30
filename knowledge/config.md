@@ -1,6 +1,6 @@
 # Configuration
 
-Policy version: 0.5.2 (ships with plugin 0.5.2; the copy in the SharePoint `_knowledge` folder must carry the same version line, `/setup-copilot` checks it)
+Policy version: 0.5.3 (ships with plugin 0.5.3; the copy in the SharePoint `_knowledge` folder must carry the same version line, `/setup-copilot` checks it)
 
 What the team has configured for the Legal Copilot. This file ships with the plugin and documents the canonical settings; the live shared state lives on SharePoint at `myPOS Legal/Claude skills memory/Copilot/_knowledge/legal_copilot_memory.md`.
 

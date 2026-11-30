@@ -1,6 +1,6 @@
 # Two-touch rule
 
-Policy version: 0.5.0 (ships with plugin 0.5.0; the copy in the SharePoint `_knowledge` folder must carry the same version line, `/setup-copilot` checks it)
+Policy version: 0.5.3 (ships with plugin 0.5.3; the copy in the SharePoint `_knowledge` folder must carry the same version line, `/setup-copilot` checks it)
 
 Non-critical tickets should close in **no more than 2 interactions with the requester**. The triage skills tend to produce long missing-information lists (median 5 questions, up to 10, across the LEGAL tickets triaged between late August and October 2026) and multi-step paths ("confirm X, then send Y, then we will review"). Each of those is another round trip. This file sets the risk-based limit that `/triage`, the Devil's advocate pass and the business reviewer all apply.
 
@@ -85,3 +85,5 @@ Never trigger the invite on a ticket that already carries an `Intake-Form:` or `
 - NEVER spread questions across messages to stay under the cap.
 - NEVER apply the rule to a `full_track` ticket. Risk beats speed.
 - NEVER turn a legal position into an assumption. Assumptions cover facts about the request (entity, role, volumes, dates). The legal view itself is never assumed.
+
+The signing entity, our role in the deal and the subject matter of a contract are never assumed; when two or more of these (or the contract file itself) are missing on a contract review, the intake form is sent (`/triage` Step 4b item 4, decided 20 Nov 2026).
