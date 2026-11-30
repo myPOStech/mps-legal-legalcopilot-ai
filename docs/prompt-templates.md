@@ -67,3 +67,63 @@ Run the Legal Copilot health check: plugin version vs GitHub, M365 get_granted_s
 ```
 
 Why: the 23 Oct review found version drift (0.4.8 installed, 0.4.9 on GitHub) and a 9-day gap in Outlook drafts that a quick weekly check would have caught. Since 0.5.0 the same drift can happen between the plugin's policy files and their SharePoint copies, which the scheduled sweep falls back to.
+
+## 7. Scheduled board sweep (the prompt of the hourly task, applied 30 Nov 2026)
+
+```
+Run /triage-board (mypos-legal-copilot:triage-board). Unattended hourly run: never ask questions, never use em-dash or long dash.
+PREFLIGHT, before touching any Jira ticket: n8n search_workflows ("Legal Copilot"), Microsoft 365 get_granted_scopes, one Jira read. If n8n or Jira fails: STOP, change nothing, send one push notification naming the To-Do tickets without an AI Triage comment, end with "RESULT: ABORTED".
+First summary line: "Connectors: n8n ok/FAILED, Microsoft 365 ok/FAILED, Jira ok/FAILED; draft tools present yes/no; subagents yes/no".
+TRIAGE only To-Do tickets without an AI Triage comment (labels are not evidence of triage). Skip authorised security-test tickets. Compliance escalations go through anthropic-skills:compliance-legal-desk first.
+DRAFTS: Outlook draft tool first; else the n8n Legal Copilot Draft workflow with the ORIGINAL subject (no prefix). One fixed reason line per ticket. End with "Drafts pending: {keys}".
+FILING: no run summary and no memory entry when nothing happened; never send placeholder payloads.
+END: "RESULT: OK|ABORTED new=N drafts=N filed=N failed=N". Push notification if failed > 0 or ABORTED.
+```
+
+Why: between 25 and 27 Nov 2026 the hourly task reported success while the n8n sign-in had lapsed and 14 tickets were left half-triaged.
+
+## 8. Close-out after sending
+
+```
+/reply-and-close LEGAL-{NNNN}
+I sent the reply from Outlook at {time}. Capture my edits versus the AI draft as lawyer feedback, file the sent email, transition to Done.
+```
+
+Why: 0 "Lawyer feedback" blocks in the memory file between 6 and 25 Nov 2026, so Phase 1b of the sweep has nothing to learn from. One close-out per sent reply is the cheapest quality lever the team has.
+
+## 9. Re-file a corrupted draft
+
+```
+/file-to-sharepoint LEGAL-{NNNN}
+The draft .docx in the case folder does not open. Rebuild it from the AI Triage comment, validate the zip, send sha256, overwrite the same filename, do not append a second memory entry if the first upload fails.
+```
+
+Why: LEGAL-6169 (17 Nov) and LEGAL-6193 (20 Nov 2026, three re-uploads) were corrupted by one-character base64 transfer errors; the workflow now checks sha256.
+
+## 10. Weekly review preflight (addition to template 6)
+
+Add to the health-check list: "number of calls to the n8n filing webhook rejected with 400 or 422 in the last 7 days", "memory file: count of RUN- lines versus LEGAL- case entries", and "last RESULT: line of each hourly sweep".
+
+## 11. Monday reconnect check (two minutes)
+
+```
+Check the Legal Copilot connectors: call n8n search_workflows ("Legal Copilot"), Microsoft 365 get_granted_scopes and one Jira read. For each say ok or needs reconnect. Then list To-Do LEGAL tickets created in the last 3 days that have no "## AI Triage" comment. Do not change anything.
+```
+
+Why: the n8n sign-in lapsed on 25 Nov 2026 and nobody saw it for two days. The n8n "Legal Copilot Heartbeat" workflow now posts to Teams when this happens; this prompt is the manual check.
+
+## 12. Repair untriaged tickets after an outage
+
+```
+/triage-board
+Re-triage every To-Do LEGAL ticket that has matter:/sla: labels or an auto-triaged-* label but no "## AI Triage" comment. Keep existing assignee and due date. File to SharePoint, create the Outlook draft via the n8n draft workflow if the draft tool is absent, post the AI Triage comment. End with "Drafts pending: {keys}".
+```
+
+## 13. Compliance escalation through the desk first
+
+```
+/triage LEGAL-{NNNN}
+This came from Compliance Operations. Run anthropic-skills:compliance-legal-desk on the request first and put its verdict (handle at desk or go to Legal, matched precedent, damage amount) at the top of the draft. Then triage as a claim.
+```
+
+Why: LEGAL-6213 and LEGAL-6197 (26 Nov 2026) show lawyers asking Compliance to re-run cases through the desk skill after the Copilot triaged them.
