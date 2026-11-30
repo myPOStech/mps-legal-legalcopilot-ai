@@ -1,5 +1,5 @@
 ---
-description: One-time setup -- verify Atlassian + Microsoft 365 + n8n connectivity, sanity-check the SharePoint structure, and register the daily 08:00 Sofia schedule.
+description: One-time setup -- verify Atlassian + Microsoft 365 + n8n connectivity, sanity-check the SharePoint structure, and register the hourly weekday board-sweep schedule.
 argument-hint: (no args)
 ---
 
@@ -9,7 +9,7 @@ Run this once after installing the plugin. It walks the lawyer through:
 
 1. Confirming connectivity to the three integrations the copilot needs (Atlassian, Microsoft 365, n8n)
 2. Sanity-checking the SharePoint structure (10 matter-type folders + the shared `_knowledge/` folder under `myPOS Legal/`)
-3. Registering the weekday 08:00 Europe/Sofia scheduled run for `/triage-board`
+3. Registering the hourly weekday (07:22 to 20:22 Europe/Sofia) scheduled run for `/triage-board`, after confirming the cadence with the user
 4. Doing a one-shot end-to-end smoke test of the n8n filing workflow, and checking that the policy files scheduled runs fall back to (`sla-policy.md`, `two-touch-rule.md`, `config.md`) are on SharePoint at the plugin's version
 5. Confirming that unattended runs will not be blocked by permission prompts (the plugin's `hooks/hooks.json` hook), and printing the optional explicit permission snippet
 
@@ -48,9 +48,9 @@ If the `legal_copilot_memory.md` file is missing, surface a warning -- the n8n w
 Use the `mcp__scheduled-tasks__create_scheduled_task` tool to register:
 
 - **Name:** `legal-copilot-board-sweep`
-- **Cron:** `TZ=Europe/Sofia 0 8 * * 1-5` (08:00 Sofia time, Mon-Fri, year-round including the CET/CEST switch)
+- **Cron:** `CRON_TZ=Europe/Sofia 22 7-20 * * 1-5` (hourly, weekdays, business hours Sofia; confirm the cadence with the user before registering, and use the prompt in `docs/prompt-templates.md` template 7)
 - **Command:** `/triage-board`
-- **Description:** `Daily legal board sweep at 08:00 Sofia time (weekdays).`
+- **Description:** `Hourly legal board sweep, weekdays 07:22 to 20:22 Sofia time.`
 
 If a task with this name already exists, prompt the user to choose: keep existing, replace, or skip.
 
@@ -59,7 +59,7 @@ Print:
 ```
 Scheduled run registered:
   Name: legal-copilot-board-sweep
-  When: weekdays at 08:00 Europe/Sofia (CET/CEST)
+  When: hourly, weekdays 07:22 to 20:22 Europe/Sofia
   Action: /triage-board
   Manage: /schedule list  |  /schedule delete legal-copilot-board-sweep
 ```
@@ -102,9 +102,9 @@ Try the following and report success/failure for each:
 
 7. **Devil's advocate skill:** verify the skill is available (the `triage-reviewer` subagent will fail loudly if not).
 
-8. **Policy files on SharePoint:** scheduled runs often cannot read `${CLAUDE_PLUGIN_ROOT}/knowledge/` and fall back to copies in `Claude skills memory/Copilot/_knowledge/` (`/triage` Step 1, `/triage-board` Phase 1). For each of `sla-policy.md`, `two-touch-rule.md` and `config.md`: find it with `sharepoint_search` (query = the filename, result under `/myPOS Legal/`, never `/myPOS Legal 1/`), read it with `read_resource`, and compare its `Policy version:` line with the bundled copy's. Report one of: `OK (0.5.0)`, `MISSING -- copy knowledge/{file} from the plugin to the _knowledge folder`, or `STALE ({sharepoint version} on SharePoint, {plugin version} in plugin) -- replace it`. A missing or stale file does not stop setup, but the 08:00 sweep would run on built-in defaults until it is fixed, so print the warning in the summary.
+8. **Policy files on SharePoint:** scheduled runs often cannot read `${CLAUDE_PLUGIN_ROOT}/knowledge/` and fall back to copies in `Claude skills memory/Copilot/_knowledge/` (`/triage` Step 1, `/triage-board` Phase 1). For each of `sla-policy.md`, `two-touch-rule.md` and `config.md`: find it with `sharepoint_search` (query = the filename, result under `/myPOS Legal/`, never `/myPOS Legal 1/`), read it with `read_resource`, and compare its `Policy version:` line with the bundled copy's. Report one of: `OK (0.5.0)`, `MISSING -- copy knowledge/{file} from the plugin to the _knowledge folder`, or `STALE ({sharepoint version} on SharePoint, {plugin version} in plugin) -- replace it`. A missing or stale file does not stop setup, but the hourly sweep would run on built-in defaults until it is fixed, so print the warning in the summary.
 
-> **Why a real n8n write smoke test:** the workflow is the only sanctioned write path. We need to know NOW (during setup) if it's broken, not at 08:00 the next morning when the board sweep can't file outputs.
+> **Why a real n8n write smoke test:** the workflow is the only sanctioned write path. We need to know NOW (during setup) if it's broken, not at the next hourly sweep when it can't file outputs.
 
 ---
 
@@ -133,7 +133,7 @@ Setup complete.
 ✓ n8n Legal Copilot workflow (write to SharePoint): OK
   Smoke folder: https://mypos0.sharepoint.com/sites/legal/Shared Documents/myPOS Legal/_smoke-test/SMOKETEST-{timestamp}/
   (Safe to delete -- test only.)
-✓ Scheduled run: weekdays 08:00 Europe/Sofia
+✓ Scheduled run: hourly, weekdays 07:22 to 20:22 Europe/Sofia
 ✓ Devil's advocate skill: available
 ✓ Policy files on SharePoint: sla-policy OK (0.5.0) | two-touch-rule OK (0.5.0) | config OK (0.5.0)
 ✓ Permission hook: no prompts during the smoke test

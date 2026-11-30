@@ -28,6 +28,18 @@ If `$ARGUMENTS` is empty, ask the user what to triage.
 
 ---
 
+## Step 0: Preflight
+
+Before reading the ticket, confirm the three connectors this command depends on:
+
+1. **n8n** (required): call the tool whose suffix is `search_workflows` with query `Legal Copilot`. If the tool is missing, or the call is refused or errors, stop here. Say: "Triage not started: n8n connector unavailable ({error}). Nothing was changed on {key}." In an unattended run, send a push notification with the same sentence. Do not edit Jira fields, do not post comments. (Between 25 and 27 Nov 2026 the connector's sign-in had lapsed; 14 tickets got Jira fields but no AI Triage comment, no filing and no draft while every hourly run reported success.)
+2. **Microsoft 365** (optional): call `get_granted_scopes`. On failure continue; attachments and Outlook drafts are skipped and the reason is recorded.
+3. **Jira** (required): `getJiraIssue` on the ticket. On failure stop as in 1.
+
+Record `triage_metadata.preflight = {n8n: ok|failed, m365: ok|failed, jira: ok|failed, draft_tool: present|absent}`.
+
+---
+
 ## Step 1: Load shared knowledge from SharePoint
 
 The Microsoft 365 connector has no direct path-read tool. Read the shared memory file with this exact pattern:
@@ -101,6 +113,10 @@ The chosen skill produces structured output: matter type, priority, SLA suggesti
 
 ---
 
+**Compliance escalations.** If the reporter is `compliance@mypos.com`, or the request is a Compliance Operations or AML escalation (blocked funds, refund demand, court or police letter forwarded by Compliance), run `anthropic-skills:compliance-legal-desk` on the request before the legal-triage skill. Put its verdict at the top of the Draft Response: `Compliance desk: {handle at desk | go to Legal} (precedent {key or none}, damage {amount or unknown})`. If the desk says "handle at desk", the draft is the desk's answer and `resolution_path = answer_now`. (LEGAL-6213 and LEGAL-6197, 26 Nov 2026: lawyers asked Compliance to re-run cases through the desk skill after the Copilot had triaged them.)
+
+---
+
 ## Step 4b: Set the SLA and pick a resolution path
 
 **SLA.** Apply `knowledge/sla-policy.md` to the Step 4 output: pick the tier from priority, critical flags and matter type, then apply the external-deadline rule. Produce `sla_tier`, `sla_days`, `sla_basis`, `external_deadline` and `first_response_target`. Use this `sla_days` everywhere below, never the skill's suggestion.
@@ -110,12 +126,20 @@ The chosen skill produces structured output: matter type, priority, SLA suggesti
 1. Decide whether the ticket is two-touch eligible (tier `standard`, or `high` without a critical flag; not a project, claim or inspection; no `full-track` label).
 2. Pick `resolution_path`: `answer_now`, `answer_on_assumptions`, `one_question_round`, or `full_track` (exempt tickets only).
 3. On an eligible ticket, split the skill's missing-information list into `questions_to_ask` (blocking, at most 3) and `assumptions` (everything else). Rewrite the draft so it answers on the assumptions, lists them in an **Assumptions** block, asks only `questions_to_ask` in one message, and has no sequential gating. On a `full_track` ticket, `questions_to_ask` is the skill's full missing-information list (no cap) and `assumptions` is empty; Step 10 prints it under "Missing information".
-4. **Automatic intake invite** (the one email the Copilot causes to be sent; decided 30 Oct 2026). When ALL of these hold: matter type `contract_review` or `regulatory_question`; `resolution_path = one_question_round`; 3 or more blocking gaps; `two_touch_eligible = true`; no risk flag and `human_review_required = false`; the ticket has no `intake:form` or `intake:form-sent` label and no `Intake-Form:` / `Intake-Invite:` comment; the form URL in `config.md` is not `TBD`: do not put the questions in a draft. Call the n8n `Legal Intake` workflow's invite trigger instead:
+4. **Automatic intake invite** (the one email the Copilot causes to be sent; decided 30 Oct 2026, widened 20 Nov 2026).
+
+   **Trigger test for contract reviews** (matter type `contract_review`, including NDAs, MSAs, SOWs, SaaS, partnership agreements, amendments and renewals). Check these four basics against the ticket, its attachments, any `Intake-Form:` block and the pasted email: the contract file itself (a `.pdf`, `.docx` or `.doc` attachment, or a link to one); the myPOS entity that signs; our role (customer, supplier, partner, distributor); what we are buying, selling or providing under it, in a sentence. A basic is missing when it is absent, when the requester wrote "not sure" or equivalent, or when it can only be guessed. **If two or more are missing, send the intake form, whatever the resolution path.** Do not downgrade to `answer_on_assumptions` to avoid the invite: the signing entity, our role and the subject matter are never acceptable assumptions.
+
+   **Trigger test for regulatory questions** (matter type `regulatory_question`): `resolution_path = one_question_round` with 3 or more blocking gaps.
+
+   **Common guards, both matter types:** `two_touch_eligible = true`; no risk flag and `human_review_required = false`; the ticket has no `intake:form` or `intake:form-sent` label and no `Intake-Form:` / `Intake-Invite:` comment; the requester has a myPOS email address; the form URL in `config.md` is not `TBD`. Exempt tickets (`full_track`, projects, claims, inspections) never get the form.
+
+   When the test passes and the guards hold, do not put the questions in a draft. Call the n8n `Legal Intake` workflow's invite trigger instead:
    ```
    execute_workflow(workflowId: "FicMGfmDaJxaXBym", executionMode: "production", triggerNodeName: "Invite webhook",
      inputs: { webhookData: { method: "POST", body: { ticket_key: "{key}", requester_email: "{requester email}", form: "contract-review" | "regulatory-question" } } })
    ```
-   The workflow validates the input, refuses duplicates (label `intake:form-sent`, ticket from the form, ticket done), emails the requester the fixed invitation text from the Legal mailbox with the link prefilled (`docs/n8n-intake-form.md`, "How the invite is sent"), posts an `Intake-Invite: sent` comment and adds the label `intake:form-sent`. The Copilot never writes that email's text. Record the outcome in `triage_metadata.intake_invite`: `sent` (HTTP 200 `success:true`), `skipped: {reason}` (200 with `skipped`), or `failed: {detail}` (any other answer, or the workflow inactive). On `failed`, fall back to the questions in the draft (max 3) as before and say why in the comment. On `sent`: Step 8 files the Jira attachments and the memory entry only (no draft `.docx`), Step 9 creates no Outlook draft, and the Step 10 comment says the form was sent and that the ticket waits for the answers; the next sweep re-triages when the `Intake-Form:` comment arrives.
+   The workflow validates the input, refuses duplicates (label `intake:form-sent`, ticket from the form, ticket done), emails the requester the fixed invitation text from the Legal mailbox with the link prefilled (`docs/n8n-intake-form.md`, "How the invite is sent"), posts an `Intake-Invite: sent` comment and adds the label `intake:form-sent`. The Copilot never writes that email's text. Record the outcome in `triage_metadata.intake_invite`: `sent` (HTTP 200 `success:true`), `skipped: {reason}` (200 with `skipped`), `failed: {detail}` (any other answer, or the workflow inactive), or `not_needed`; and `triage_metadata.intake_invite_basis` = the list of missing basics (for example `["contract file", "our role"]`), empty when not needed. On `sent`, the Step 10 comment also says which basics were missing. On `failed`, fall back to the questions in the draft (max 3) as before and say why in the comment. On `sent`: Step 8 files the Jira attachments and the memory entry only (no draft `.docx`), Step 9 creates no Outlook draft, and the Step 10 comment says the form was sent and that the ticket waits for the answers; the next sweep re-triages when the `Intake-Form:` comment arrives.
 
 Add all of these to `triage_metadata` for Steps 5-8:
 
@@ -125,7 +149,9 @@ Add all of these to `triage_metadata` for Steps 5-8:
   "two_touch_eligible": true | false,
   "resolution_path": "answer_now" | "answer_on_assumptions" | "one_question_round" | "full_track",
   "questions_to_ask": ["..."],
-  "assumptions": ["..."]
+  "assumptions": ["..."],
+  "intake_invite": "sent" | "skipped: {reason}" | "failed: {detail}" | "not_needed",
+  "intake_invite_basis": ["contract file", "signing entity", "our role", "what we are procuring or providing"]
 }
 ```
 
@@ -173,7 +199,9 @@ The `final_draft` from the business reviewer is what gets filed and posted.
 
 ---
 
-## Step 7: Auto-assign and set Jira fields
+## Step 7: Auto-assign and set Jira fields (runs AFTER Step 8)
+
+> **Order.** Run Step 8 (filing) first, then this step, then Step 9 and Step 10. A ticket must never carry labels, a due date or an assignee without the AI Triage comment behind them: between 25 and 27 Nov 2026 the old order (fields, then filing that halted) left 14 tickets looking triaged with nothing behind them. Skip this step entirely when Step 8 halted on a payload error.
 
 Two parallel skill invocations (no comments, just field edits):
 
@@ -219,7 +247,7 @@ If either skill returns `applied: false` / `assigned: false`, capture the reason
 
 ---
 
-## Step 8: File outputs to SharePoint via n8n
+## Step 8: File outputs to SharePoint via n8n (runs BEFORE Step 7)
 
 Invoke `sharepoint-filer` with the business reviewer's `final_draft`, all Jira attachments, and findings from both reviewers (Devil's advocate + business). The filer embeds them as Word comments inside the `.docx`:
 
@@ -230,7 +258,10 @@ Invoke `sharepoint-filer` with the business reviewer's `final_draft`, all Jira a
 
 The filer validates and base64-encodes the draft `.docx` into the workflow's `documents` field. Jira attachments follow `sharepoint-filer` Step 3 item 4: signature / inline images are skipped (image files only: `image001.png` etc., or an image under 20 KB; a non-image file is never skipped because of its size), real attachments up to 6 MB raw (about 8 MB once base64-encoded) go inline in `documents`, and only files over 6 MB go in `documents_from_jira` (the n8n SSRF guard usually blocks those). The filer caps one call at 10 documents and reports the rest in `attachments_not_filed`. A failed attachment never stops the draft from being filed; the filer returns it in `attachments_not_filed`. If the case folder ends up with 0 files, the filer says so and retries once with `documents` only. **Allowed body keys: `case_id`, `case_folder`, `documents`, `text_documents`, `documents_from_jira`, `memory_instructions`. Never pass `file_manifest`, `payload_path` or `documents_from_url`.** Do NOT substitute a `.txt` "receipt" for the real document if base64-inlining feels awkward; the workflow will accept it and "succeed", but the case folder ends up with a receipt and no draft -- this is the failure mode we are trying to eliminate.
 
-**On `success: false` -- HALT.** Surface the workflow error verbatim to the user. DO NOT proceed to Step 9 (draft delivery) or Step 10 (Jira AI Triage comment). A failed filing with a clear error is better than a "successful" filing of a stub that points the lawyer at an empty SharePoint folder. The lawyer can re-run `/file-to-sharepoint LEGAL-XXXX` once the underlying issue is resolved.
+**On `success: false`, classify the failure:**
+
+- **Payload rejected by the workflow** (HTTP 400 `validation_failed`, 422 `docx_invalid` / `docx_checksum_mismatch` / `docx_too_small`, 502 `sharepoint_upload_failed`, `document_too_large_to_inline`): fix the payload and retry once. If it fails again, HALT: no fields (Step 7), no draft (Step 9), no comment (Step 10). Surface the workflow error verbatim. A failed filing with a clear error is better than a "successful" filing of a stub that points the lawyer at an empty SharePoint folder. The lawyer can re-run `/file-to-sharepoint LEGAL-XXXX` once the underlying issue is resolved.
+- **Connector unavailable** (`error: connector_unavailable` or `n8n_mcp_unavailable`: tool missing, sign-in refused, timeout, HTTP 5xx other than 502): do NOT halt silently. Run Step 7 (fields), skip the draft `.docx` filing, run Step 9 and post the Step 10 comment with the line `Filing: FAILED, reason: {error}. Draft .docx not in SharePoint; re-run /file-to-sharepoint {key} after the connector is reconnected.` Add the label `filing:pending`. Record the same line in the run summary under "Filing failures". In an unattended run, send a push notification naming the keys.
 
 ---
 
@@ -250,8 +281,8 @@ Draft delivery has three surfaces, in order of preference:
    ```
    c. **Verify:** call the tool whose suffix is `outlook_email_search` with `folderName: "Drafts"` and query `[AI DRAFT {ticket_key}]`. No hit: retry the create once and verify again. Still no hit: go to 4.
    d. Include the draft's `webLink` in Steps 10 and 11. The draft lands in the lawyer's own Outlook Drafts folder; it is never sent.
-4. n8n fallback, only when step 3 did not produce a verified draft. Call the n8n `search_workflows` tool once per session with query `Legal Copilot Draft`. If it returns workflow `zMZJM8RvzluqLIrl` with `active: true`, call it via `execute_workflow` with `{"ticket_key": "{key}", "subject": "[AI DRAFT {key}] Re: {original subject}", "body_html": "{final_draft as HTML}", "to": ["{requester email}"]}` and include the returned `webLink`. If the workflow is missing or inactive, skip it.
-5. **Always record one line**, in Steps 10 and 11 and in the `/triage-board` summary: `Outlook draft: created (subject [AI DRAFT {key}] Re: ...)` or `Outlook draft: NOT created, reason: {tool declined | not allowed | no draft tool | no message id | not found in Drafts after retry | error text}`. A missing draft never halts the triage (the Jira comment and SharePoint `.docx` are enough), but a missing reason line is a defect: drafts stopped appearing after 14 Oct 2026 and no run said why.
+4. n8n fallback, whenever step 3 did not produce a verified draft (draft tool absent, declined, or not found in Drafts after retry). Call `search_workflows` with query `Legal Copilot Draft` once per session; if workflow `zMZJM8RvzluqLIrl` is `active: true`, call it via `execute_workflow` (production, trigger node `Webhook`) with `{"ticket_key": "{key}", "subject": "{original subject, WITHOUT any [AI DRAFT ...] prefix and WITHOUT a leading Re:/RE:/FW:}", "body_html": "{final_draft as HTML with the AI DRAFT banner}", "to": ["{requester email}"]}`. The workflow adds `[AI DRAFT {key}] Re: ` itself (the four drafts of 23 and 24 Nov 2026 had the prefix twice because the plugin sent it too). The workflow drops recipients outside `@mypos.com` unless `"allow_external": true` is passed, and rejects bodies under 200 characters. Verify with `outlook_email_search` (folderName `Drafts`, query `[AI DRAFT {key}]`) and include the `webLink`. If the workflow is inactive or the call fails, record `Outlook draft: NOT created, reason: no draft tool and n8n draft workflow {inactive|unavailable}` and add the key to "Drafts pending" in Step 11 and in the `/triage-board` summary.
+5. **Always record one line**, in Steps 10 and 11 and in the `/triage-board` summary: `Outlook draft: created ({webLink})` or `Outlook draft: NOT created, reason: {reason}` where reason is exactly one of: `no draft tool and n8n draft workflow inactive`, `n8n unavailable`, `Microsoft 365 unavailable`, `no requester email`, `not found in Drafts after retry`, `tool declined`, `error: {text}`. Any other wording is a defect (the memory file held 12 variants by 25 Nov 2026). A missing draft never halts the triage (the Jira comment and SharePoint `.docx` are enough), but a missing reason line is a defect: drafts stopped appearing after 14 Oct 2026 and no run said why.
 
 Never call any tool whose suffix is `outlook_send_mail`, `outlook_send_draft` or `outlook_forward_mail`. Creating a draft is allowed; sending is not. The automatic intake invite is not an exception to this line: it is sent by the n8n workflow, never by a Copilot tool.
 
