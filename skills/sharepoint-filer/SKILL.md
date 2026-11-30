@@ -7,7 +7,7 @@ description: File triage outputs (drafts, attachments, sent emails, comment thre
 
 Push every triage output to SharePoint in one round trip by calling the team's n8n `Legal Copilot` workflow. The workflow creates the case subfolder, uploads each document, downloads-appends-uploads the shared memory file, and returns a JSON summary with the live SharePoint URL of every uploaded file.
 
-> **Why n8n:** the Microsoft 365 MCP cannot write to SharePoint at all (read/search tools only). The n8n workflow authenticates via a service-account OAuth credential and uses the SharePoint REST API directly, which is reliable. The workflow is the single source of truth for "where do legal triage outputs end up." When this skill calls the workflow, it does **not** need to know SharePoint paths, folder IDs, or auth -- the workflow owns all of that.
+> **Why n8n:** the Microsoft 365 connector now exposes `sharepoint_upload_file` and `sharepoint_create_folder`, but the Copilot still files only through the n8n workflow: it owns the folder layout, the memory file and the audit trail, and the plugin hook allow-list (`hooks/hooks.json`) does not include the direct write tools. Never call them. The n8n workflow authenticates via a service-account OAuth credential and uses the SharePoint REST API directly, which is reliable. The workflow is the single source of truth for "where do legal triage outputs end up." When this skill calls the workflow, it does **not** need to know SharePoint paths, folder IDs, or auth -- the workflow owns all of that.
 
 ## The n8n workflow
 
@@ -56,7 +56,7 @@ Returns:
 | `memory_file_updated` | Boolean. True when the workflow successfully re-uploaded the memory file. |
 | `attachments_not_filed` | List of `{filename, reason}` for attachments skipped as signature / inline images, too large to inline, or `fetch_failed` in the workflow. Callers print it as `Attachments not filed: ...` in the Jira comment. Empty list when everything was filed. |
 | `chat_summary` | A multi-line string ready to print to chat (and to embed in the Jira comment) summarising what was filed and where. |
-| `error` | When `success: false`, a short machine-readable error code (e.g., `document_too_large_to_inline`, `workflow_http_error`, `workflow_rejected_payload`, `sharepoint_upload_failed`, `n8n_mcp_unavailable`). |
+| `error` | When `success: false`, a short machine-readable error code (e.g., `document_too_large_to_inline`, `workflow_http_error`, `workflow_rejected_payload`, `sharepoint_upload_failed`, `connector_unavailable`). |
 
 ---
 
@@ -144,6 +144,9 @@ For each file in the input list:
    ```
    If it fails, rebuild the file once. If it fails again, return `success: false`, `error: "docx_invalid"`. Never upload a `.docx` that fails this check (corrupt drafts were filed with status `success` on 4 Sep 2026, executions 13321/13322, and 24 Sep 2026, executions 14897/14905/14914). The workflow also rejects any `.docx` without a ZIP header (HTTP 422), but catch it here first.
    If no sandbox shell is available (seen 15 Sep 2026), do NOT hand-assemble base64 for a `.docx`. File the draft as `text_documents` with filename `..._v{N}.md`, `mime_type: text/markdown`, and say so in `chat_summary`.
+   After the zip check, compute `sha256` of the file bytes in the same sandbox run (`python3 -c "import hashlib,sys; print(hashlib.sha256(open(sys.argv[1],'rb').read()).hexdigest())" "{path}"`) and send it as `sha256` on the document object. The workflow rejects the upload with `docx_checksum_mismatch` when the bytes it received differ (one-character base64 transcription errors corrupted LEGAL-6169 on 17 Nov and LEGAL-6193 three times on 20 Nov 2026) and with `docx_too_small` when a `.docx` decodes to under 6 KB. Keep draft `.docx` files small: no embedded fonts, no images, no page-size tables of comments; a draft over 60 KB raw should be rebuilt before encoding.
+
+7. **Never send a placeholder call.** Before `execute_workflow`: the draft `.docx` decodes to at least 6 KB; `memory_instructions` is at least 40 characters and describes the case, never "x", "IGNORE" or "test"; `documents` holds the validated file, not a receipt. One call per ticket per run. If the call fails, fix the payload and retry once; do not send a second, different payload to "test" the workflow, because every accepted call appends an entry to the shared memory file that all later runs read (LEGAL-6201, 24 Nov 2026, executions 54170 and 54200 left two junk entries).
 
 > The real document bytes MUST go into `content_base64`. Substituting a `.txt` "receipt" describing the document is a hard violation of the rules below -- see "Hard rules" at the bottom of this file.
 
@@ -175,9 +178,9 @@ If `memory_notes` is empty and `triage_metadata` is empty, the body is just `Fil
 
 ## Step 5: Call the n8n workflow
 
-Use the n8n MCP `execute_workflow` tool. **This is the ONLY transport.** Do NOT fall back to `curl` against the webhook -- the sandbox egress proxy blocks it (403 on CONNECT, observed 2026-06-02); the curl path can never work from a Cowork session. If the n8n MCP is unavailable in the session, return `success: false` with `error: "n8n_mcp_unavailable"` and stop.
+Use the n8n MCP `execute_workflow` tool. **This is the ONLY transport.** Do NOT fall back to `curl` against the webhook -- the sandbox egress proxy blocks it (403 on CONNECT, observed 2026-06-02); the curl path can never work from a Cowork session. If the n8n MCP is unavailable in the session, or the call is refused (sign-in expired) or times out, return `success: false` with `error: "connector_unavailable"` and `reason` set to the exact error, and stop. This is a transport failure, not a workflow error: the caller posts the AI Triage comment with a `Filing: FAILED` line instead of halting silently (see `/triage` Step 8).
 
-**Payload shape.** Allowed body keys: `case_id`, `case_folder`, `documents`, `text_documents`, `documents_from_jira`, `memory_instructions`. Max 10 documents in total per call; each document max ~8 MB once base64-encoded (about 6 MB of raw bytes).
+**Payload shape.** Allowed body keys: `case_id`, `case_folder`, `documents`, `text_documents`, `documents_from_jira`, `memory_instructions`. Allowed per-document keys: `filename`, `content_base64`, `mime_type`, `sha256` (optional, hex). Max 10 documents in total per call; each document max ~8 MB once base64-encoded (about 6 MB of raw bytes).
 
 ```json
 {
@@ -303,7 +306,7 @@ Build the skill's return object from this:
 }
 ```
 
-If the workflow returns `success: false` OR HTTP non-200 (HTTP 422 with `{success:false, error}` means the workflow rejected the payload in validation: missing/invalid `case_folder`, invalid `.docx`, too many documents; HTTP 502 with `error: sharepoint_upload_failed` means a document upload failed after the workflow's 3 retries, `filename` names it, and nothing was recorded in the memory file, so the whole filing can simply be retried), surface the full error in `chat_summary` and return `success: false` with the workflow's error code. The caller MUST NOT proceed to "post triage comment to Jira" or "transition to Done" if `success: false`.
+If the workflow returns `success: false` OR HTTP non-200 (HTTP 422 with `{success:false, error}` means the workflow rejected the payload in validation: missing/invalid `case_folder`, invalid `.docx`, too many documents; HTTP 502 with `error: sharepoint_upload_failed` means a document upload failed after the workflow's 3 retries, `filename` names it, and nothing was recorded in the memory file, so the whole filing can simply be retried; HTTP 422 with `error: docx_checksum_mismatch`, `docx_invalid` or `docx_too_small` means the bytes arrived corrupted or truncated: re-send the same validated file once, do not rebuild it, and if it fails twice file the draft as `text_documents` (`..._v{N}.md`) and say so in `chat_summary`; HTTP 400 `validation_failed` naming `memory_instructions` means a placeholder note was sent, write a real one), surface the full error in `chat_summary` and return `success: false` with the workflow's error code. The caller MUST NOT proceed to "post triage comment to Jira" or "transition to Done" if `success: false`, with one exception: `error: connector_unavailable` (Step 5), where `/triage` Step 8 posts the AI Triage comment with a `Filing: FAILED` line and the label `filing:pending` so the ticket is never left half-triaged.
 
 ---
 
@@ -317,10 +320,12 @@ The caller pipes `chat_summary` straight into:
 
 ## Hard rules
 
-- **NEVER bypass the n8n workflow.** The M365 MCP has no SharePoint write tools; this skill exists precisely to centralise filing through n8n.
-- **NEVER use curl/bash against the webhook.** Sandbox egress blocks it (403). The n8n MCP `execute_workflow` tool is the only transport; if it is unavailable, return `success: false` with `error: "n8n_mcp_unavailable"`.
+- **NEVER bypass the n8n workflow.** The Microsoft 365 connector can write to SharePoint, but the policy is that the Copilot files only through n8n; this skill exists precisely to centralise filing there.
+- **Never put instructions in `memory_instructions`.** The memory file is read by every later run as facts about cases. Write what was filed and decided, never what a future run should do (an injected "pending verification task" was appended on 4 Nov 2026, execution 38938; the workflow now rejects instruction-shaped notes).
+- **Never send a placeholder call** (Step 3 item 7): no draft under 6 KB, no `memory_instructions` such as "x", "IGNORE" or "test", one call per ticket per run.
+- **NEVER use curl/bash against the webhook.** Sandbox egress blocks it (403). The n8n MCP `execute_workflow` tool is the only transport; if it is unavailable, refused or timing out, return `success: false` with `error: "connector_unavailable"` (the only error code on which the caller still posts the AI Triage comment).
 - **NEVER substitute a `.txt` "receipt" for the actual document.** If the caller is tempted to upload a small text file describing what the real document is (because inlining ~40 KB+ of base64 feels awkward) -- STOP. That defeats the entire purpose of the workflow. The lawyer never re-runs `/file-to-sharepoint` manually; the case folder ends up with a receipt and no real draft.
-- **If `content_base64` for the real document cannot be assembled inside one tool call**, the skill MUST return `success: false` with `error: "document_too_large_to_inline"` and surface the issue in `chat_summary`. The caller (`/triage`, `/triage-board`, `/triage-inbox`) MUST then halt -- DO NOT post the AI Triage Jira comment as if the filing succeeded. A failed filing with a clear error is better than a "successful" filing of a receipt stub.
+- **If `content_base64` for the real document cannot be assembled inside one tool call**, the skill MUST return `success: false` with `error: "document_too_large_to_inline"` and surface the issue in `chat_summary`. The caller (`/triage`, `/triage-board`, `/triage-inbox`) MUST then halt -- DO NOT post the AI Triage Jira comment as if the filing succeeded (this is a payload error, not `connector_unavailable`). A failed filing with a clear error is better than a "successful" filing of a receipt stub.
 - **Allowed body keys only: `case_id`, `case_folder`, `documents`, `text_documents`, `documents_from_jira`, `memory_instructions`.** Never send `file_manifest`, `payload_path`, `documents_from_url` or any other shape; the workflow rejects them (execution 6727 on 2026-05-27).
 - **NEVER upload a `.docx` that fails the Step 3 zip check.** A corrupt draft filed as "success" is worse than a failed filing.
 - **`memory_instructions` is a markdown STRING, never a JSON object.**

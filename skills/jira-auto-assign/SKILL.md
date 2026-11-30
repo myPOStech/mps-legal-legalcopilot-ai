@@ -63,7 +63,7 @@ Otherwise `severity = "normal"`.
 ### If severity = high
 
 1. Read the SharePoint memory file: `sharepoint_search` for `legal_copilot_memory` -> take the hit whose `webUrl` contains `/myPOS Legal/` (NEVER the old private `/myPOS Legal 1/` copy) -> `read_resource` on its `uri`.
-2. Search for the line `<!-- legal-copilot:high-severity-counter:N -->`. Extract `N` (integer). If missing, `N = 0`.
+2. Find every line matching `<!-- legal-copilot:high-severity-counter:N -->`. Use the HIGHEST `N` found anywhere in the file (older sweeps appended their own marker lines; the highest value is the current counter). If none, `N = 0`.
 3. If `N % 2 == 0`: candidate is `high_severity_pool[0]`. Else `high_severity_pool[1]`.
 4. After the assignment succeeds (Step 5), increment `N` via the n8n filing workflow (Step 6).
 
@@ -115,13 +115,13 @@ Call the n8n filing workflow `VAKq9Bra0RA0SdCO` with a memory-only update payloa
 ```json
 {
   "case_id": "{ticket_key}",
-  "case_folder": null,
+  "case_folder": "{matter folder of the ticket, e.g. Claims}",
   "documents": [],
   "memory_instructions": "increment_high_severity_counter"
 }
 ```
 
-The workflow side handles the actual `N -> N+1` rewrite. If the workflow returns `success: false`, log a warning to the chat summary but do NOT roll back the assignment -- a slightly stale counter is preferable to leaving the ticket unassigned.
+`case_folder` is required by the workflow (HTTP 400 otherwise: executions 38055, 38224, 40532, 44419, 50811 in Nov 2026). Since the workflow version of 30 Nov 2026 the workflow performs the `N -> N+1` rewrite in the memory preamble itself; never append a marker line of your own, and never write a marker lower than the highest one already in the file. If the workflow returns `success: false`, log a warning to the chat summary but do NOT roll back the assignment -- a slightly stale counter is preferable to leaving the ticket unassigned.
 
 ## Step 7: Return
 

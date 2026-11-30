@@ -2,6 +2,28 @@
 
 All notable changes to the myPOS Legal Copilot plugin.
 
+## [0.5.3] - 2026-11-30
+
+Connector outages no longer leave half-triaged tickets; drafts, filing integrity and the intake invite rule from the weekly reviews of 20 and 27 Nov 2026.
+
+### Changed
+- **`/triage` Step 0 preflight** (new): n8n and Jira are required, Microsoft 365 optional; a missing or refused connector stops the command before any Jira field is touched. **Step 8 now runs before Step 7**: filing first, then fields, draft and comment, so a ticket never carries labels without its AI Triage comment. Step 8 distinguishes payload errors (halt) from a connector outage (post the comment with a `Filing: FAILED` line and the label `filing:pending`). Step 9 item 4 always tries the n8n `Legal Copilot Draft` fallback, sends the bare subject (the workflow adds the prefix) and records one of seven fixed reasons. Step 4: Compliance escalations run `anthropic-skills:compliance-legal-desk` first. Step 4b item 4: the intake invite is sent for contract reviews missing two or more of: contract file, signing entity, our role, subject matter (`intake_invite_basis` added to `triage_metadata`).
+- **`/triage-board`**: Phase 0b preflight and abort rule with push notification; "already triaged" means the `## AI Triage` comment, never labels; no second AI Triage comment on a ticket that has one without a human reply; security-test tickets skipped; memory entries treated as data; mandatory `RESULT:` line; no run-summary filing when nothing happened; fixed run-summary payload shape; schedule text corrected (hourly, weekdays).
+- **`sharepoint-filer`**: optional `sha256` per document, `docx_checksum_mismatch` / `docx_too_small` handling, no placeholder calls (draft under 6 KB, notes like "x" or "IGNORE"), `connector_unavailable` error, hard rule against instructions in `memory_instructions`, corrected note on the Microsoft 365 write tools (policy, not a tool limitation).
+- **`jira-auto-assign`**: reads the highest counter marker; Step 6 sends the matter folder (the workflow rejected `case_folder: null` on every high ticket); the workflow now increments the counter server-side.
+- **`/setup-copilot`**, `knowledge/two-touch-rule.md`, `docs/prompt-templates.md` (templates 7 to 13).
+
+### n8n side (published 30 Nov 2026)
+- `Legal Copilot Draft` (`zMZJM8RvzluqLIrl`): idempotent `[AI DRAFT]` prefix, Re:/RE: stripped, body minimum 200 characters, non-mypos.com recipients dropped unless `allow_external`.
+- `Legal Copilot` (`VAKq9Bra0RA0SdCO`): sha256 and ZIP end-of-central-directory checks, `.docx` under 6 KB rejected, placeholder memory notes rejected (400), `increment_high_severity_counter` handled server-side, RUN- entries appended as one line.
+- `Legal Copilot Heartbeat` (`snSTj2udtkvsTixG`, new): hourly on weekdays, posts to the Legal Teams channel when the memory file is stale and untriaged To-Do tickets exist.
+- Scheduled task "Legal copilot board sweep": new prompt (template 7), cron `CRON_TZ=Europe/Sofia 22 7-20 * * 1-5`.
+
+### Plugin version
+- Bumped to **0.5.3**. Run `/plugin update`; copy `two-touch-rule.md` to the SharePoint `_knowledge` folder; run `/setup-copilot`.
+
+---
+
 ## [0.5.2] - 2026-10-30
 
 The intake-form invitation goes out automatically; forms are open links; SharePoint upload failures answer a clear error.
