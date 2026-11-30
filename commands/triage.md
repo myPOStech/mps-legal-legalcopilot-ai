@@ -261,7 +261,7 @@ The filer validates and base64-encodes the draft `.docx` into the workflow's `do
 **On `success: false`, classify the failure:**
 
 - **Payload rejected by the workflow** (HTTP 400 `validation_failed`, 422 `docx_invalid` / `docx_checksum_mismatch` / `docx_too_small`, 502 `sharepoint_upload_failed`, `document_too_large_to_inline`): fix the payload and retry once. If it fails again, HALT: no fields (Step 7), no draft (Step 9), no comment (Step 10). Surface the workflow error verbatim. A failed filing with a clear error is better than a "successful" filing of a stub that points the lawyer at an empty SharePoint folder. The lawyer can re-run `/file-to-sharepoint LEGAL-XXXX` once the underlying issue is resolved.
-- **Connector unavailable** (`error: connector_unavailable` or `n8n_mcp_unavailable`: tool missing, sign-in refused, timeout, HTTP 5xx other than 502): do NOT halt silently. Run Step 7 (fields), skip the draft `.docx` filing, run Step 9 and post the Step 10 comment with the line `Filing: FAILED, reason: {error}. Draft .docx not in SharePoint; re-run /file-to-sharepoint {key} after the connector is reconnected.` Add the label `filing:pending`. Record the same line in the run summary under "Filing failures". In an unattended run, send a push notification naming the keys.
+- **Connector unavailable** (`error: connector_unavailable`: tool missing, sign-in refused, timeout, HTTP 5xx other than 502): do NOT halt silently. Run Step 7 (fields), skip the draft `.docx` filing, run Step 9 and post the Step 10 comment with the line `Filing: FAILED, reason: {error}. Draft .docx not in SharePoint; re-run /file-to-sharepoint {key} after the connector is reconnected.` Add the label `filing:pending`. Record the same line in the run summary under "Filing failures". In an unattended run, send a push notification naming the keys.
 
 ---
 
@@ -375,7 +375,7 @@ Triage complete for {ticket_key}:
 - NEVER put more than 3 questions to the requester in the draft of a two-touch ticket. Everything else is an assumption (Step 4b, `knowledge/two-touch-rule.md`).
 - NEVER reassign an already-assigned ticket from /triage. That is `/triage-board`'s job.
 - NEVER re-triage a ticket whose last AI Triage comment has no human reply after it (see Step 3 re-triage cap).
-- NEVER post the AI Triage comment if the n8n filing returned `success: false`.
+- NEVER post the AI Triage comment if the n8n filing was rejected on a payload error (`success: false` with any error other than `connector_unavailable`). The one exception is `error: connector_unavailable` (Step 8): then the comment IS posted, with the `Filing: FAILED` line and the label `filing:pending`.
 - NEVER substitute a `.txt` "receipt" for the real `.docx` when calling the filer. If base64-inlining is impossible, the filer must return `success: false` with `error: "document_too_large_to_inline"` and `/triage` must halt.
 - NEVER bypass the n8n workflow with a direct M365 SharePoint write.
 - NEVER read or cite the old private memory file under `myPOS Legal 1/` (trailing " 1").
